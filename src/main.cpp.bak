@@ -1,0 +1,160 @@
+#include <Arduino.h>
+#include <lvgl.h>
+#include "hal/hal.hpp"
+#include "hal/audio.hpp"
+#include "hal/network.hpp"
+LV_FONT_DECLARE(NotoSansThai_18);
+
+LumoGFX lcd;
+
+static lv_color_t* buf1 = nullptr;
+static lv_color_t* buf2 = nullptr;
+static lv_obj_t* lbl_clock = nullptr;
+static lv_obj_t* lbl_status = nullptr;
+static lv_obj_t* lbl_wifi = nullptr;
+static lv_obj_t* lbl_thai = nullptr;
+
+// หากคุณแปลงฟอนต์ NotoSansThai_18 แล้ว นำไฟล์ .c มาใส่ใน src/ และเปิดบรรทัดนี้:
+// LV_FONT_DECLARE(NotoSansThai_18);
+
+// Display Flush
+static void disp_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *pixel_map) {
+  uint32_t w = (area->x2 - area->x1 + 1);
+  uint32_t h = (area->y2 - area->y1 + 1);
+  lcd.startWrite();
+  lcd.setAddrWindow(area->x1, area->y1, w, h);
+  lcd.writePixelsDMA((lgfx::rgb565_t*)pixel_map, w * h);
+  lcd.endWrite();
+  lv_disp_flush_ready(disp);
+}
+
+// Touch Read ปรับขอบเขตให้แม่นยำทุกมุมปุ่ม
+static void touchpad_read(lv_indev_t *indev, lv_indev_data_t *data) {
+  int32_t x, y;
+  if (lcd.getTouch(&x, &y)) {
+    data->state = LV_INDEV_STATE_PRESSED;
+    data->point.x = x;
+    data->point.y = y;
+  } else {
+    data->state = LV_INDEV_STATE_RELEASED;
+  }
+}
+
+// Timer อัปเดตเวลา
+static void clock_timer_cb(lv_timer_t *timer) {
+  int h, m, s;
+  char buf[32];
+  
+  if (getCurrentTime(h, m, s)) {
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
+    if (lbl_clock) lv_label_set_text(lbl_clock, buf);
+    if (lbl_wifi && isNetworkConnected) {
+      lv_label_set_text(lbl_wifi, "WiFi: Connected (NTP)");
+      lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0x00FF88), 0);
+    }
+  } else {
+    uint32_t sec = millis() / 1000;
+    snprintf(buf, sizeof(buf), "%02lu:%02lu:%02lu", sec / 3600, (sec % 3600) / 60, sec % 60);
+    if (lbl_clock) lv_label_set_text(lbl_clock, buf);
+    if (lbl_wifi) {
+      lv_label_set_text(lbl_wifi, "WiFi: Connecting...");
+      lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0xFF8800), 0);
+    }
+  }
+}
+
+// Event ปุ่มกดเทสเสียง
+static void test_btn_event_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+    playSuccessSound();
+    if (lbl_status) lv_label_set_text(lbl_status, "Status: Sound Played! 🔊");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+  Serial.println("\n===== Lumo Phase 3: Thai Font & Touch Test =====");
+
+  initHAL();
+  initAudio(); 
+  initNetwork(); 
+  lv_init();
+
+  lv_tick_set_cb(millis);
+
+  size_t buf_size = SCREEN_W * LV_BUF_LINES * sizeof(lv_color_t);
+  buf1 = (lv_color_t*)heap_caps_malloc(buf_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  buf2 = (lv_color_t*)heap_caps_malloc(buf_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+
+  lv_display_t *disp = lv_display_create(SCREEN_W, SCREEN_H);
+  lv_display_set_driver_data(disp, &lcd);
+  lv_display_set_flush_cb(disp, disp_flush);
+  lv_display_set_buffers(disp, buf1, buf2, buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+
+  lv_indev_t *indev = lv_indev_create();
+  lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+  lv_indev_set_read_cb(indev, touchpad_read);
+
+  // UI Setup
+  lv_obj_t *scr = lv_scr_act();
+  lv_obj_set_style_bg_color(scr, lv_color_hex(0x05070A), 0);
+
+  // หัวข้อแอป
+  lv_obj_t *label = lv_label_create(scr);
+  lv_label_set_text(label, "LUMO THAI TEST");
+  lv_obj_set_style_text_color(label, lv_color_hex(0x00D4FF), 0);
+  lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 10);
+
+  // กล่องคอนเทนเนอร์หลัก
+  lv_obj_t *box = lv_obj_create(scr);
+  lv_obj_set_size(box, 290, 175);
+  lv_obj_align(box, LV_ALIGN_CENTER, 0, 10);
+  lv_obj_set_style_bg_color(box, lv_color_hex(0x0B1118), 0);
+  lv_obj_set_style_border_color(box, lv_color_hex(0x1B2A3A), 0);
+
+  // นาฬิกา
+  lbl_clock = lv_label_create(box);
+  lv_label_set_text(lbl_clock, "00:00:00");
+  lv_obj_set_style_text_color(lbl_clock, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_align(lbl_clock, LV_ALIGN_TOP_MID, 0, 0);
+
+  // สถานะ Wi-Fi
+  lbl_wifi = lv_label_create(box);
+  lv_label_set_text(lbl_wifi, "WiFi: Initializing...");
+  lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0xFF8800), 0);
+  lv_obj_align(lbl_wifi, LV_ALIGN_TOP_MID, 0, 22);
+
+  // ปุ่มกดเทสเสียง (ขอบใหญ่ กดติดง่ายขึ้น)
+  lv_obj_t *btn = lv_button_create(box);
+  lv_obj_set_size(btn, 220, 38);
+  lv_obj_align(btn, LV_ALIGN_CENTER, 0, -5);
+  lv_obj_set_style_bg_color(btn, lv_color_hex(0x007ACC), 0);
+  lv_obj_add_event_cb(btn, test_btn_event_cb, LV_EVENT_CLICKED, NULL);
+
+  lv_obj_t *btn_lbl = lv_label_create(btn);
+  lv_label_set_text(btn_lbl, "🔊 PRESS TO TEST SOUND");
+  lv_obj_center(btn_lbl);
+
+  // ทดสอบแสดงผลภาษาไทย
+  lbl_thai = lv_label_create(box);
+  lv_label_set_text(lbl_thai, "สวัสดี"); // ลองคำสั้นๆ ดูก่อน
+  lv_obj_set_style_text_color(lbl_thai, lv_color_hex(0x00D4FF), 0);
+  lv_obj_set_style_text_font(lbl_thai, &NotoSansThai_18, 0); // เปิดใช้งานฟอนต์
+  lv_obj_align(lbl_thai, LV_ALIGN_BOTTOM_MID, 0, -22);
+
+
+  // สถานะด้านล่าง
+  lbl_status = lv_label_create(box);
+  lv_label_set_text(lbl_status, "Status: Tap button to test audio");
+  lv_obj_set_style_text_color(lbl_status, lv_color_hex(0x88CCFF), 0);
+  lv_obj_align(lbl_status, LV_ALIGN_BOTTOM_MID, 0, -2);
+
+  lv_timer_create(clock_timer_cb, 1000, NULL);
+  playSuccessSound();
+}
+
+void loop() { 
+  lv_timer_handler();
+  delay(5);
+}
